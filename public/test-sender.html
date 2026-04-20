@@ -1,0 +1,148 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="UTF-8">
+  <title>WebRTC Sender Test</title>
+  <style>
+    body { font-family: system-ui; max-width: 600px; margin: 20px auto; }
+    video { width: 100%; background: #000; border-radius: 8px; }
+    button { margin: 5px; padding: 8px 16px; }
+    input { padding: 8px; width: 200px; }
+    #log { background: #f4f4f4; padding: 10px; border-radius: 8px; font-family: monospace; font-size: 12px; max-height: 200px; overflow-y: auto; }
+  </style>
+</head>
+<body>
+  <h2>📱 Sender (Mobile)</h2>
+  <p>
+    Session ID: <input id="sessionInput" placeholder="Enter session ID" />
+    <button onclick="connectAndSend()">Connect & Send Camera</button>
+  </p>
+  <video id="localVideo" autoplay playsinline muted></video>
+  <div id="log"></div>
+
+  <script src="/socket.io/socket.io.js"></script>
+  <script>
+    const socket = io();
+    let pc;
+    let localStream;
+    const videoEl = document.getElementById('localVideo');
+    const logEl = document.getElementById('log');
+
+    // Will be populated by server's ice:config event
+    let iceServers = [{ urls: 'stun:stun.l.google.com:19302' }];
+
+    function log(msg) {
+      logEl.innerHTML += `<div>${new Date().toLocaleTimeString()} - ${msg}</div>`;
+      logEl.scrollTop = logEl.scrollHeight;
+    }
+
+    socket.on('ice:config', (config) => {
+      log('📡 Received ICE config from server');
+      iceServers = config.iceServers;
+    });
+
+    socket.on('connect', () => {
+      log('🟢 Connected to signaling server');
+    });
+
+    socket.on('disconnect', () => {
+      log('🔴 Disconnected from server');
+    });
+
+    async function connectAndSend() {
+      const sessionId = document.getElementById('sessionInput').value.trim();
+      if (!sessionId) return alert('Enter session ID');
+
+      log(`🔗 Joining session: ${sessionId}`);
+      socket.emit('join', sessionId);
+
+      // Get user media
+      try {
+        localStream = await navigator.mediaDevices.getUserMedia({ video: true, audio: true });
+        videoEl.srcObject = localStream;
+        log('✅ Camera access granted');
+      } catch (e) {
+        log('❌ Camera error: ' + e.message);
+        return;
+      }
+
+      // Wait a tick for joining, then create offer
+      setTimeout(() => createAndSendOffer(sessionId), 500);
+    }
+
+    socket.on('signal', async (data) => {
+      if (data.type === 'answer') {
+        log('📩 Received answer');
+        try {
+          await pc.setRemoteDescription(new RTCSessionDescription(data.answer));
+          log('✅ Remote description set');
+        } catch (e) {
+          log('❌ Error setting remote description: ' + e);
+        }
+      } else if (data.type === 'ice-candidate') {
+        log('🧊 Received ICE candidate');
+        if (pc) {
+          try {
+            await pc.addIceCandidate(new RTCIceCandidate(data.candidate));
+          } catch (e) {
+            log('❌ Error adding ICE candidate: ' + e);
+          }
+        }
+      }
+    });
+
+    async function createAndSendOffer(sessionId) {
+      pc = new RTCPeerConnection({ iceServers });
+
+      pc.onicecandidate = (e) => {
+        if (e.candidate) {
+          socket.emit('signal', {
+            room: sessionId,
+            type: 'ice-candidate',
+            candidate: e.candidate
+          });
+        }
+      };
+
+      pc.oniceconnectionstatechange = () => {
+        log(`🧊 ICE state: ${pc.iceConnectionState}`);
+      };
+
+      pc.onconnectionstatechange = () => {
+        log(`🔗 Connection state: ${pc.connectionState}`);
+        if (pc.connectionState === 'connected') {
+          log('✅ WebRTC connected');
+        } else if (pc.connectionState === 'failed') {
+          log('❌ WebRTC connection failed');
+        }
+      };
+
+      // Add local tracks
+      localStream.getTracks().forEach(track => {
+        pc.addTrack(track, localStream);
+        log(`➕ Added ${track.kind} track`);
+      });
+
+      const offer = await pc.createOffer();
+      await pc.setLocalDescription(offer);
+
+      socket.emit('signal', {
+        room: sessionId,
+        type: 'offer',
+        offer
+      });
+
+      log('📤 Offer sent');
+    }
+
+    // Pre-fill session ID from URL if present
+    const urlParams = new URLSearchParams(window.location.search);
+    const sessionFromUrl = urlParams.get('session');
+    if (sessionFromUrl) {
+      document.getElementById('sessionInput').value = sessionFromUrl;
+    }
+
+    window.connectAndSend = connectAndSend;
+  </script>
+</body>
+</html>

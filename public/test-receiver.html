@@ -1,0 +1,143 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="UTF-8">
+  <title>WebRTC Receiver Test</title>
+  <style>
+    body { font-family: system-ui; max-width: 600px; margin: 20px auto; }
+    video { width: 100%; background: #000; border-radius: 8px; }
+    button { margin: 5px; padding: 8px 16px; }
+    #log { background: #f4f4f4; padding: 10px; border-radius: 8px; font-family: monospace; font-size: 12px; max-height: 200px; overflow-y: auto; }
+  </style>
+</head>
+<body>
+  <h2>📡 Receiver (Dashboard)</h2>
+  <p>Session ID: <span id="sessionIdDisplay"></span></p>
+  <video id="remoteVideo" autoplay playsinline></video>
+  <div>
+    <button onclick="createSession()">Create Session</button>
+    <button onclick="copyInviteLink()">Copy Invite Link</button>
+  </div>
+  <div id="log"></div>
+
+  <script src="/socket.io/socket.io.js"></script>
+  <script>
+    const socket = io();
+    let pc;
+    let sessionId;
+    const videoEl = document.getElementById('remoteVideo');
+    const logEl = document.getElementById('log');
+    const sessionSpan = document.getElementById('sessionIdDisplay');
+
+    // Will be populated by server's ice:config event
+    let iceServers = [{ urls: 'stun:stun.l.google.com:19302' }];
+
+    function log(msg) {
+      logEl.innerHTML += `<div>${new Date().toLocaleTimeString()} - ${msg}</div>`;
+      logEl.scrollTop = logEl.scrollHeight;
+    }
+
+    socket.on('ice:config', (config) => {
+      log('📡 Received ICE config from server');
+      iceServers = config.iceServers;
+    });
+
+    socket.on('connect', () => {
+      log('🟢 Connected to signaling server');
+    });
+
+    socket.on('disconnect', () => {
+      log('🔴 Disconnected from server');
+    });
+
+    function createSession() {
+      sessionId = Math.random().toString(36).substring(2, 10);
+      sessionSpan.textContent = sessionId;
+      log(`📌 Session created: ${sessionId}`);
+      socket.emit('join', sessionId);
+    }
+
+    socket.on('signal', async (data) => {
+      if (data.type === 'offer') {
+        log('📩 Received offer from sender');
+        await handleOffer(data.offer);
+      } else if (data.type === 'ice-candidate') {
+        log('🧊 Received ICE candidate');
+        if (pc) {
+          try {
+            await pc.addIceCandidate(new RTCIceCandidate(data.candidate));
+          } catch (e) {
+            log('❌ Error adding ICE candidate: ' + e);
+          }
+        }
+      }
+    });
+
+    async function handleOffer(offer) {
+      pc = new RTCPeerConnection({ iceServers });
+
+      pc.onicecandidate = (e) => {
+        if (e.candidate) {
+          socket.emit('signal', {
+            room: sessionId,
+            type: 'ice-candidate',
+            candidate: e.candidate
+          });
+        }
+      };
+
+      pc.oniceconnectionstatechange = () => {
+        log(`🧊 ICE state: ${pc.iceConnectionState}`);
+      };
+
+      pc.onconnectionstatechange = () => {
+        log(`🔗 Connection state: ${pc.connectionState}`);
+        if (pc.connectionState === 'connected') {
+          log('✅ WebRTC connected');
+        } else if (pc.connectionState === 'failed') {
+          log('❌ WebRTC connection failed');
+        }
+      };
+
+      pc.ontrack = (e) => {
+        log(`📹 Received ${e.track.kind} track`);
+        videoEl.srcObject = e.streams[0];
+        videoEl.onloadedmetadata = () => {
+          log(`📺 Video dimensions: ${videoEl.videoWidth}x${videoEl.videoHeight}`);
+        };
+      };
+
+      await pc.setRemoteDescription(new RTCSessionDescription(offer));
+      const answer = await pc.createAnswer();
+      await pc.setLocalDescription(answer);
+
+      socket.emit('signal', {
+        room: sessionId,
+        type: 'answer',
+        answer
+      });
+
+      log('✅ Answer sent');
+    }
+
+    function copyInviteLink() {
+      const url = `${window.location.origin}/test-sender.html?session=${sessionId}`;
+      navigator.clipboard?.writeText(url);
+      alert('✅ Invite link copied to clipboard!\n\nSession ID: ' + sessionId);
+    }
+
+    // Pre-fill session ID if provided in URL (for convenience)
+    const urlParams = new URLSearchParams(window.location.search);
+    const urlSession = urlParams.get('session');
+    if (urlSession) {
+      sessionId = urlSession;
+      sessionSpan.textContent = sessionId;
+      log(`🔗 Joined session from URL: ${sessionId}`);
+      socket.emit('join', sessionId);
+    }
+
+    window.createSession = createSession;
+    window.copyInviteLink = copyInviteLink;
+  </script>
+</body>
+</html>
